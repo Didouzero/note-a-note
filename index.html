@@ -600,11 +600,12 @@ function makeTracker(sr){
    Bonne note : dès qu'on l'entend nettement (~50 ms). Fausse note : seulement après une nouvelle attaque,
    tenue assez longtemps, et jamais la note précédente qui résonne encore. */
 function makeJudge(){
-  let tgt=null,prev=null,armT=0,exact=true,cand=null,candT=0,candC=0,wOn=-1,wM=null;
+  let tgt=null,t0=null,prev=null,armT=0,exact=true,cand=null,candT=0,candC=0,wOn=-1,wM=null;
   const md=(a,b)=>((a%b)+b)%b;
   return{
-    arm(m,p,t,ex){tgt=m;prev=p;armT=t;exact=ex;cand=null;wM=null;wOn=-1},
-    off(){tgt=null},
+    arm(m,p,t,ex){tgt=t0=m;prev=p;armT=t;exact=ex;cand=null;wM=null;wOn=-1},
+    off(){tgt=t0=null},
+    resume(){tgt=t0},
     step(o,t){
       if(tgt==null)return null;
       const m=o.midi;
@@ -750,11 +751,12 @@ function makeSpec(sr,opt={}){
 /* Juge « à cible ». */
 function makeJudge2(opt={}){
   const PRES=opt.pres??.7;
-  let tgt=null,prev=null,armT=0,exact=true,domT=0,pend=null,counted=new Set();
+  let tgt=null,t0=null,prev=null,armT=0,exact=true,domT=0,pend=null,counted=new Set();
   const md=(a,b)=>((a%b)+b)%b;
   return{
-    arm(m,p,t,ex){tgt=m;prev=p;armT=t;exact=ex;domT=0;pend=null;counted=new Set()},
-    off(){tgt=null},
+    arm(m,p,t,ex){tgt=t0=m;prev=p;armT=t;exact=ex;domT=0;pend=null;counted=new Set()},
+    off(){tgt=t0=null},
+    resume(){tgt=t0},
     step(o,t){
       if(tgt==null)return null;
       const same=(a,b)=>a!=null&&b!=null&&(exact?a===b:md(a-b,12)===0);
@@ -762,15 +764,15 @@ function makeJudge2(opt={}){
       const Et=o.Eq(tgt);
       if(o.ev&&o.ev.t>armT-30){
         const q=o.ev.q;
-        if(same(q,tgt)){tgt=null;return{ok:true,m:q,via:'ev'}}
-        if(!(prev!=null&&md(q-prev,12)===0&&o.ev.s<1.2))pend={q,t,amb:rel(q,tgt)};
+        if(same(q,tgt)){tgt=null;return{ok:true,m:q,via:'ev',at:o.ev.t}}
+        if(!(prev!=null&&md(q-prev,12)===0&&o.ev.s<1.2))pend={q,t,at:o.ev.t,amb:rel(q,tgt)};
       }
       // la note attendue domine nettement (attaque manquée)
       if(!same(tgt,prev)&&same(o.best,tgt)&&Et>PRES){if(!domT)domT=t;if(t-domT>=70){tgt=null;return{ok:true,m:o.best,via:'dom'}}}
       else domT=0;
       if(pend){
         const q=pend.q,Eq=o.Eq(q),age=t-pend.t;
-        if(pend.amb&&same(o.best,tgt)&&Et>PRES){tgt=null;return{ok:true,m:o.best,via:'amb'}}   // confusion d'octave : c'était la bonne
+        if(pend.amb&&same(o.best,tgt)&&Et>PRES){tgt=null;return{ok:true,m:o.best,via:'amb',at:pend.at}}   // confusion d'octave : c'était la bonne
         if(counted.has(q))pend=null;
         else if(o.best===q&&Eq>PRES&&age>=(pend.amb?180:60)&&(!pend.amb||Eq>Et*1.2)){counted.add(q);pend=null;return{ok:false,m:q}}
         else if(age>400)pend=null;
@@ -784,8 +786,10 @@ function makeJudge2(opt={}){
    – hauteur stable (une voix glisse et vibre),
    – son qui tient (un coup sur la table ou une chaise s'éteint en quelques dizaines de ms),
    – à peu près aussi fort que les notes que tu viens de jouer (une voix ou un bruit plus loin est bien plus faible).
-   Et toute note (bonne ou fausse) doit être nouvelle : une attaque, ou une hauteur apparue, après la note précédente.
-   Sinon la note qui résonne encore (ou une de ses harmoniques) pourrait valider la suivante sans qu'on la joue. */
+   Et toute note (bonne ou fausse) doit être nouvelle : une vraie attaque, ou une hauteur apparue, après la note précédente.
+   Sinon la note qui résonne encore (ou une de ses harmoniques) pourrait valider la suivante sans qu'on la joue.
+   Une « vraie » attaque : le son monte nettement au-dessus du bruit de la pièce et n'est pas beaucoup plus faible
+   que tes notes. Les petites variations du bruit de fond (souffle, ventilation, pièce calme) ne comptent pas. */
 function makeDetector(sr){
   const tr=makeTracker(sr), sp=makeSpec(sr), n=tr.N;
   return{N:sp.N,step(x,t){const o=tr.step(x.subarray(x.length-n),t);o.sp=sp.step(x,t);return o},reset(){tr.reset()}};
@@ -793,10 +797,12 @@ function makeDetector(sr){
 function makeHybrid(opt={}){   // opt.ref : niveau de ton piano retenu d'une fois sur l'autre ; opt.save(v) pour le retenir
   const A=makeJudge(), B=makeJudge2();let tgt=null,ex=true,prev=null,armT=0,okT=-1e9;
   const seen=new Float64Array(128).fill(-1e9), born=new Float64Array(128).fill(-1e9), seenOk=new Float64Array(128).fill(-1e9);   // hauteurs : dernière fois entendue, début de sa présence
-  const md=(a,b)=>((a%b)+b)%b, PRES=.7, ST=35, SUS=.2, LVL=.3, RDEC=60000, WIN=220;
+  const md=(a,b)=>((a%b)+b)%b, PRES=.7, ST=35, SUS=.2, LVL=.3, RDEC=60000, WIN=220, SG=2, SR=.12;
   let curM=null,seg=[],segPk=0,rh=[],ref=opt.ref||0,refT=opt.t||0;
+  const hs=[], sOn=[];   // niveaux récents [t, niveau, seuil de bruit] ; attaques vues par le spectre
   const rng=()=>{const v=seg.map(s=>s[1]).sort((a,b)=>a-b);if(v.length<3)return 0;return v[Math.ceil(v.length*.9)-1]-v[Math.floor(v.length*.1)]};
-  const pianoLike=(q,o,t)=>curM===q&&seg.length>=3&&rng()<=ST&&o.rs>=segPk*SUS&&segPk>=ref*2**(-(t-refT)/RDEC)*LVL;
+  const lref=t=>ref*2**(-(t-refT)/RDEC);
+  const pianoLike=(q,o,t)=>curM===q&&seg.length>=3&&rng()<=ST&&o.rs>=segPk*SUS&&segPk>=lref(t)*LVL;
   return{
     arm(m,p,t,e){A.arm(m,p,t,e);B.arm(m,p,t,e);tgt=m;ex=e;prev=p;armT=t},
     off(){A.off();B.off();tgt=null},
@@ -805,15 +811,22 @@ function makeHybrid(opt={}){   // opt.ref : niveau de ton piano retenu d'une foi
       if(o.midi!==curM){curM=o.midi;seg=[];segPk=0}
       if(curM!=null){if(o.c>.8)seg.push([t,1200*Math.log2(o.f/440)]);segPk=Math.max(segPk,o.rs);while(seg.length&&seg[0][0]<t-WIN)seg.shift()}
       rh.push([t,o.rs]);while(rh.length&&rh[0][0]<t-150)rh.shift();
+      hs.push([t,o.rs,o.gate]);while(hs.length&&hs[0][0]<t-900)hs.shift();
+      if(o2.on){sOn.push(o2.on.t);if(sOn.length>12)sOn.shift()}
       if(o.midi!=null&&o.midi>=0&&o.midi<128){if(t-seen[o.midi]>80)born[o.midi]=t;seen[o.midi]=t}
       if(tgt==null)return null;
       const ra=A.step(o,t), rb=B.step(o2,t);
-      const fresh=m=>o.on>okT+50||o2.lastOn>okT+50||(m>=0&&m<128&&born[m]>okT&&okT-seenOk[m]>300);
+      // vraie attaque à l'instant ta : le niveau monte nettement au-dessus du bruit de fond, et pas trop loin de tes notes
+      const strong=ta=>{let pk=0,g=0;for(const z of hs){if(z[0]<ta-10)continue;if(z[0]>ta+120)break;if(!g)g=z[2];if(z[1]>pk)pk=z[1]}
+        return g>0&&pk>=g*SG&&pk>=lref(t)*SR};
+      const fresh=m=>o.on>okT+50||sOn.some(ta=>ta>okT+50&&strong(ta))||(m>=0&&m<128&&born[m]>okT&&okT-seenOk[m]>300);
       if((ra&&ra.ok)||(rb&&rb.ok)){
-        const m=ra&&ra.ok?ra.m:rb.m;
-        if(!(rb&&rb.ok&&rb.via!=='dom')&&!fresh(m)){A.arm(tgt,prev,armT,ex);B.arm(tgt,prev,armT,ex);return null}   // rien de nouveau depuis la note précédente
+        let m=null,via='';
+        if(ra&&ra.ok&&fresh(ra.m)){m=ra.m;via='mpm'}
+        else if(rb&&rb.ok&&(rb.via==='dom'?fresh(rb.m):strong(rb.at))){m=rb.m;via=rb.via}
+        if(m==null){if(ra&&ra.ok)A.resume();if(rb&&rb.ok)B.resume();return null}   // rien de nouveau, ou juste le bruit de la pièce
         let pk=0;for(const z of rh)pk=Math.max(pk,z[1]);ref=pk;refT=t;if(opt.save)opt.save(pk);   // niveau de ton piano
-        tgt=null;okT=t;seenOk.set(seen);return{ok:true,m}}
+        tgt=null;okT=t;seenOk.set(seen);return{ok:true,m,via}}
       const same=(a,b)=>a!=null&&b!=null&&(ex?a===b:md(a-b,12)===0);
       if(ra&&!ra.ok){const q=ra.m;
         const veto=(same(o2.best,tgt)&&o2.Eq(tgt)>PRES)||o2.Eq(q)<.3;
@@ -840,7 +853,7 @@ function recLog(ev){if(REC.on)REC.log.push({...ev,ms:Math.round(performance.now(
 function recFile(){
   if(!REC.ch.length||!REC.sr)return null;
   let n=0;for(const c of REC.ch)n+=c.length;
-  const meta=new TextEncoder().encode(JSON.stringify({app:'note-a-note',sw:'v7',info:REC.info,drop:REC.drop,log:REC.log,ua:navigator.userAgent}));
+  const meta=new TextEncoder().encode(JSON.stringify({app:'note-a-note',sw:'v8',info:REC.info,drop:REC.drop,log:REC.log,ua:navigator.userAgent}));
   const ml=meta.length+(meta.length%2), buf=new ArrayBuffer(44+n*2+8+ml), v=new DataView(buf), w=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
   w(0,'RIFF');v.setUint32(4,buf.byteLength-8,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
   v.setUint32(24,REC.sr,true);v.setUint32(28,REC.sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
@@ -1357,7 +1370,7 @@ function onMic(o,t){
   }
   if(!G.t0||G.lock||G.done||!G.cur)return;
   const r=J.step(o,t);if(!r)return;
-  recLog({e:r.ok?'ok':'err',i:G.i,m:r.m});
+  recLog({e:r.ok?'ok':'err',i:G.i,m:r.m,v:r.via,l:Math.round(20*Math.log10((o.rs||0)+1e-9)),g:Math.round(20*Math.log10((o.gate||0)+1e-9))});
   const same=mod(r.m-G.cur.midi,12)===0;
   judge(r.ok,heardName(r.m),!r.ok&&same);
 }
