@@ -1,6 +1,6 @@
 # Note à note
 
-Entraîneur de lecture de notes au piano, pensé pour l'iPhone : clé de Sol et clé de Fa, séries chronométrées, gammes et arpèges. On répond sur le clavier de l'écran ou en jouant sur un vrai piano (le micro reconnaît la note et l'octave).
+Entraîneur de lecture de notes au piano, pensé pour l'iPhone : clé de Sol et clé de Fa, séries chronométrées, gammes et arpèges. On joue sur son vrai piano : le micro du téléphone reconnaît la note et l’octave.
 
 Pour l'installer sur l'iPhone : ouvrir la page dans Safari, Partager › « Sur l'écran d'accueil ».
 
