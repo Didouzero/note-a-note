@@ -567,7 +567,7 @@ function makeTracker(sr){
     const ref=pk*2**(-(t-pkT)/1000);   // niveau de la dernière note, qui s'éteint
     if(!att&&rs>gate*2&&rs>ref*.25&&k>1){att=true;if(t-lastOn>70){lastOn=t;used=false;str=k;if(rs>ref){pk=rs;pkT=t}}}
     else if(att){if(k>str&&t-lastOn<80)str=k;if(k<.88)att=false}
-    const o={rms,gate,midi:null,f:0,c:0,note:null,on:lastOn};
+    const o={rms,rs,gate,midi:null,f:0,c:0,note:null,on:lastOn};
     if(rms>gate){const p=pitch(x);if(p&&p.c>.72&&p.f>44&&p.f<2200){o.f=p.f;o.c=p.c;o.midi=Math.round(69+12*Math.log2(p.f/440))}}
     if(o.midi!==sm){sm=o.midi;smT=t;smC=0}
     if(sm!=null){smC=Math.max(smC,o.c);
@@ -612,6 +612,194 @@ function makeJudge(){
       return null;
     }};
 }
+/* Reconnaissance par le spectre (pensée pour le piano, plusieurs notes qui résonnent ensemble).
+   1. Attaque : fenêtre courte (~40 ms), on repère une montée soudaine d'énergie (une touche frappée).
+   2. Quelle note ? Fenêtre longue (~170 ms) : parmi toutes les notes possibles, celle dont les
+      harmoniques viennent de monter depuis l'attaque — ce qui résonnait déjà ne compte pas.
+   3. Présence : la note dont les harmoniques sont là maintenant, sans énergie entre elles
+      (ce qui évite de prendre l'octave du dessus ou du dessous). */
+function makeFFT(N){
+  const re=new Float64Array(N), im=new Float64Array(N), lg=Math.log2(N), rev=new Uint32Array(N), cs=new Float64Array(N/2), sn=new Float64Array(N/2), win=new Float64Array(N);
+  for(let i=0;i<N;i++){let r=0;for(let b=0;b<lg;b++)r|=((i>>b)&1)<<(lg-1-b);rev[i]=r}
+  for(let i=0;i<N/2;i++){cs[i]=Math.cos(2*Math.PI*i/N);sn[i]=Math.sin(2*Math.PI*i/N)}
+  for(let i=0;i<N;i++)win[i]=.5-.5*Math.cos(2*Math.PI*i/(N-1));
+  const mag=new Float32Array(N/2);
+  return{mag,run(x,off){
+    for(let i=0;i<N;i++){re[i]=x[off+i]*win[i];im[i]=0}
+    for(let i=0;i<N;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+    for(let s=2;s<=N;s<<=1){const h=s>>1,st=N/s;
+      for(let i=0;i<N;i+=s)for(let k=0;k<h;k++){const c=cs[k*st],d=sn[k*st],a=i+k,b=a+h;
+        const tr=re[b]*c+im[b]*d, ti=im[b]*c-re[b]*d;re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti}}
+    for(let k=0;k<N/2;k++)mag[k]=Math.sqrt(re[k]*re[k]+im[k]*im[k]);
+    return mag}};
+}
+function makeSpec(sr,opt={}){
+  const big=sr>60000?2:1, N=8192*big, NS=2048*big, half=N/2, bin=sr/N, binS=sr/NS;
+  const BETA=opt.beta??1, OTH=opt.oth??1.6, CW0=opt.cw0??40, CW1=opt.cw1??110;
+  const FL=makeFFT(N), FS=makeFFT(NS);
+  const Q0=28,Q1=100,NC=Q1-Q0+1,HM=8, fmax=Math.min(sr/2-500,7500), fmin=40;
+  const RS=[1/2,3/2,5/2,7/2,1/3,2/3,4/3,5/3,1/4,3/4];
+  const kb=(f,c0,c1)=>[Math.max(1,Math.floor(f*2**(-c0/1200)/bin)),Math.min(half-1,Math.ceil(f*2**(c1/1200)/bin))];
+  const HB=[],IB=[];
+  for(let c=0;c<NC;c++){
+    const q=Q0+c,f0=440*2**((q-69)/12),B=q<64?.0004:.0004*10**((q-64)*.025),a=[],b=[];
+    for(let h=1;h<=HM;h++){const f=h*f0;if(f*Math.sqrt(1+B*h*h)>fmax)break;
+      const st=1200*Math.log2(Math.sqrt(1+B*h*h));a.push(kb(f,30,Math.min(65,st*2+30)))}
+    for(const r of RS){const f=r*f0;if(f>=fmin&&f<=fmax)b.push(kb(f,35,35))}
+    HB.push(a);IB.push(b);
+  }
+  const NR=RS.length, L=new Float32Array(half), smp=new Float32Array(Math.floor(Math.min(half,8000/bin)/2));
+  const kS0=Math.max(1,Math.round(30/binS)), kS1=Math.min(NS/2-1,Math.round(5000/binS));
+  const LS=new Float32Array(NS/2), LSp=[];   // spectres courts précédents
+  const E=new Float32Array(NC), D=new Float32Array(NC);
+  const hist=[];  // [t,P,I]
+  const smpS=new Float32Array(Math.floor(Math.min(NS/2,8000/binS)/2));let nfS=1e-4;
+  let nf=1e-4, odfH=[], pOdf=0, ppOdf=0, lastOn=-1e9, cls=null;
+  const out={N,Q0,Q1,E,D,best:-1,bestE:0,on:null,ev:null,lastOn:-1e9,level:0,odf:0};
+  const cum=new Float64Array(half+1), W=opt.w??8, WK=opt.wk??1;
+  function whiten(src,dst){cum[0]=0;for(let k=0;k<half;k++)cum[k+1]=cum[k]+src[k];
+    for(let k=0;k<half;k++){const a=Math.max(0,k-W),b=Math.min(half,k+W+1),m=(cum[b]-cum[a])/(b-a),v=src[k]-WK*m;dst[k]=v>0?v:0}}
+  const LW=new Float32Array(half), DL=new Float32Array(half), DW=new Float32Array(half);
+  function partials(Lv){
+    const P=new Float32Array(NC*HM), I=new Float32Array(NC*NR);
+    for(let c=0;c<NC;c++){const a=HB[c],b=IB[c];
+      for(let h=0;h<a.length;h++){let m=0;for(let k=a[h][0];k<=a[h][1];k++)if(Lv[k]>m)m=Lv[k];P[c*HM+h]=m}
+      for(let j=0;j<b.length;j++){let m=0;for(let k=b[j][0];k<=b[j][1];k++)if(Lv[k]>m)m=Lv[k];I[c*NR+j]=m}}
+    return[P,I];
+  }
+  out.step=function(x,t){
+    const n0=x.length-N;
+    let e=0;for(let i=n0;i<x.length;i++)e+=x[i]*x[i];out.level=Math.sqrt(e/N);
+    // --- fenêtre longue : présence ---
+    const mg=FL.run(x,n0);
+    for(let i=0;i<smp.length;i++)smp[i]=mg[2+2*i];smp.sort();
+    const med=Math.max(smp[smp.length>>1],1e-9);
+    nf=Math.min(Math.max(med,nf*.9),nf*1.02+1e-9);   // plancher de bruit lent
+    const fl=med*3;
+    for(let k=0;k<half;k++){const v=mg[k]/fl;L[k]=v>1?Math.log(v):0}
+    whiten(L,LW);
+    const [P,I]=partials(LW);
+    let be=-1,bv=-1e9;
+    for(let c=0;c<NC;c++){const a=HB[c].length,b=IB[c].length;let s=0,u=0;
+      for(let h=0;h<a;h++)s+=P[c*HM+h];for(let j=0;j<b;j++)u+=I[c*NR+j];
+      E[c]=s/Math.max(1,a)-BETA*(b?u/b:0);if(E[c]>bv){bv=E[c];be=c}}
+    out.best=be<0?-1:Q0+be;out.bestE=bv;
+    // spectre long en échelle absolue (pour comparer avant / après l'attaque)
+    const LA=new Float32Array(half);const fa=nf*3;for(let k=0;k<half;k++){const v=mg[k]/fa;LA[k]=v>1?Math.log(v):0}
+    hist.push([t,LA]);while(hist.length&&hist[0][0]<t-400)hist.shift();
+    // --- fenêtre courte : attaques ---
+    const ms=FS.run(x,x.length-NS);
+    for(let i=0;i<smpS.length;i++)smpS[i]=ms[2+2*i];smpS.sort();
+    const medS=Math.max(smpS[smpS.length>>1],1e-9);nfS=Math.min(Math.max(medS,nfS*.9),nfS*1.02+1e-9);
+    for(let k=0;k<NS/2;k++){const v=ms[k]/(nfS*3);LS[k]=v>1?Math.log(v):0}
+    let odf=0;
+    const rf=LSp.length>=3?LSp[LSp.length-3]:null;
+    if(rf){for(let k=kS0;k<=kS1;k++){const r=Math.max(rf[k-1],rf[k],rf[k+1]),d=LS[k]-r;if(d>0)odf+=d}odf/=(kS1-kS0+1)}
+    LSp.push(Float32Array.from(LS));if(LSp.length>4)LSp.shift();
+    odfH.push([t,odf]);while(odfH.length&&odfH[0][0]<t-1500)odfH.shift();
+    out.odf=odf;
+    // pic de la fonction d'attaque (décidé une trame plus tard)
+    out.on=null;out.ev=null;
+    let mean=0;for(const z of odfH)mean+=z[1];mean/=odfH.length;
+    if(pOdf>.08&&pOdf>mean*OTH+.02&&pOdf>=ppOdf&&pOdf>odf&&t-lastOn>70){
+      lastOn=t;out.lastOn=t;out.on={t};
+      // référence : avant l'attaque
+      const ref=hist.filter(h=>h[0]>=t-160&&h[0]<=t-50);
+      const Lr=new Float32Array(half);
+      for(const z of ref)for(let k=0;k<half;k++){const v=Math.max(z[1][k],k>0?z[1][k-1]:0,k<half-1?z[1][k+1]:0);if(v>Lr[k])Lr[k]=v}
+      cls={t,Lr,acc:new Float32Array(NC),n:0};
+    }
+    ppOdf=pOdf;pOdf=odf;
+    // classement de la note attaquée : ce qui a monté depuis l'attaque
+    if(cls&&t-cls.t>=CW0){
+      for(let k=0;k<half;k++){const d=LA[k]-cls.Lr[k];DL[k]=d>0?d:0}
+      whiten(DL,DW);
+      const [PD,ID]=partials(DW);
+      for(let c=0;c<NC;c++){const a=HB[c].length,b=IB[c].length;let s=0,u=0;
+        for(let h=0;h<a;h++)s+=PD[c*HM+h];
+        for(let j=0;j<b;j++)u+=ID[c*NR+j];
+        D[c]=s/Math.max(1,a)-BETA*(b?u/b:0);cls.acc[c]+=D[c]}
+      cls.n++;
+      if(t-cls.t>=CW1){
+        let bq=-1,b1=-1e9,b2=-1e9;for(let c=0;c<NC;c++){const v=cls.acc[c]/cls.n;if(v>b1){b2=b1;b1=v;bq=c}else if(v>b2)b2=v}
+        if(b1>(opt.evt??.12))out.ev={q:Q0+bq,t:cls.t,s:b1,m:b1-b2};
+        cls=null;
+      }
+    }
+    return out;
+  };
+  out.Eq=q=>(q<Q0||q>Q1)?-9:E[q-Q0];
+  return out;
+}
+
+/* Juge « à cible ». */
+function makeJudge2(opt={}){
+  const PRES=opt.pres??.7;
+  let tgt=null,prev=null,armT=0,exact=true,domT=0,pend=null,counted=new Set();
+  const md=(a,b)=>((a%b)+b)%b;
+  return{
+    arm(m,p,t,ex){tgt=m;prev=p;armT=t;exact=ex;domT=0;pend=null;counted=new Set()},
+    off(){tgt=null},
+    step(o,t){
+      if(tgt==null)return null;
+      const same=(a,b)=>a!=null&&b!=null&&(exact?a===b:md(a-b,12)===0);
+      const rel=(a,b)=>{const d=Math.abs(a-b);return d===12||d===19||d===24||d===28||d===31};
+      const Et=o.Eq(tgt);
+      if(o.ev&&o.ev.t>armT-30){
+        const q=o.ev.q;
+        if(same(q,tgt)){tgt=null;return{ok:true,m:q}}
+        if(!(prev!=null&&md(q-prev,12)===0&&o.ev.s<1.2))pend={q,t,amb:rel(q,tgt)};
+      }
+      // la note attendue domine nettement (attaque manquée)
+      if(!same(tgt,prev)&&same(o.best,tgt)&&Et>PRES){if(!domT)domT=t;if(t-domT>=70){tgt=null;return{ok:true,m:o.best}}}
+      else domT=0;
+      if(pend){
+        const q=pend.q,Eq=o.Eq(q),age=t-pend.t;
+        if(pend.amb&&same(o.best,tgt)&&Et>PRES){tgt=null;return{ok:true,m:o.best}}   // confusion d'octave : c'était la bonne
+        if(counted.has(q))pend=null;
+        else if(o.best===q&&Eq>PRES&&age>=(pend.amb?180:60)&&(!pend.amb||Eq>Et*1.2)){counted.add(q);pend=null;return{ok:false,m:q}}
+        else if(age>400)pend=null;
+      }
+      return null;
+    }};
+}
+/* Les deux méthodes ensemble, plus un filtre « est-ce bien ton piano ? ».
+   Bonne note : l'une des deux méthodes l'entend.
+   Fausse note : l'autre méthode ne la contredit pas, et le son ressemble à une note de piano :
+   – hauteur stable (une voix glisse et vibre),
+   – son qui tient (un coup sur la table ou une chaise s'éteint en quelques dizaines de ms),
+   – à peu près aussi fort que les notes que tu viens de jouer (une voix ou un bruit plus loin est bien plus faible). */
+function makeDetector(sr){
+  const tr=makeTracker(sr), sp=makeSpec(sr), n=tr.N;
+  return{N:sp.N,step(x,t){const o=tr.step(x.subarray(x.length-n),t);o.sp=sp.step(x,t);return o},reset(){tr.reset()}};
+}
+function makeHybrid(opt={}){   // opt.ref : niveau de ton piano retenu d'une fois sur l'autre ; opt.save(v) pour le retenir
+  const A=makeJudge(), B=makeJudge2();let tgt=null,ex=true;
+  const md=(a,b)=>((a%b)+b)%b, PRES=.7, ST=35, SUS=.2, LVL=.3, RDEC=60000, WIN=220;
+  let curM=null,seg=[],segPk=0,rh=[],ref=opt.ref||0,refT=opt.t||0;
+  const rng=()=>{const v=seg.map(s=>s[1]).sort((a,b)=>a-b);if(v.length<3)return 0;return v[Math.ceil(v.length*.9)-1]-v[Math.floor(v.length*.1)]};
+  const pianoLike=(q,o,t)=>curM===q&&seg.length>=3&&rng()<=ST&&o.rs>=segPk*SUS&&segPk>=ref*2**(-(t-refT)/RDEC)*LVL;
+  return{
+    arm(m,p,t,e){A.arm(m,p,t,e);B.arm(m,p,t,e);tgt=m;ex=e},
+    off(){A.off();B.off();tgt=null},
+    step(o,t){
+      const o2=o.sp;
+      if(o.midi!==curM){curM=o.midi;seg=[];segPk=0}
+      if(curM!=null){if(o.c>.8)seg.push([t,1200*Math.log2(o.f/440)]);segPk=Math.max(segPk,o.rs);while(seg.length&&seg[0][0]<t-WIN)seg.shift()}
+      rh.push([t,o.rs]);while(rh.length&&rh[0][0]<t-150)rh.shift();
+      if(tgt==null)return null;
+      const ra=A.step(o,t), rb=B.step(o2,t);
+      if((ra&&ra.ok)||(rb&&rb.ok)){
+        let pk=0;for(const z of rh)pk=Math.max(pk,z[1]);ref=pk;refT=t;if(opt.save)opt.save(pk);   // niveau de ton piano
+        tgt=null;return{ok:true,m:ra&&ra.ok?ra.m:rb.m}}
+      const same=(a,b)=>a!=null&&b!=null&&(ex?a===b:md(a-b,12)===0);
+      if(ra&&!ra.ok){const q=ra.m;
+        const veto=(same(o2.best,tgt)&&o2.Eq(tgt)>PRES)||o2.Eq(q)<.3;
+        if(!veto&&pianoLike(q,o,t))return{ok:false,m:q}}
+      if(rb&&!rb.ok){const q=rb.m;if(o.midi===q&&pianoLike(q,o,t))return{ok:false,m:q}}
+      return null;
+    }};
+}
 /*PD-END*/
 /* Micro : un contexte audio à part, à la fréquence du micro (sinon iOS peut livrer un son faussé ou muet). */
 const MIC={on:false,ctx:null,stream:null,src:null,an:null,z:null,tr:null,buf:null,raf:0,last:0,cb:null,err:'',sr:0};
@@ -631,9 +819,9 @@ async function micStart(cb){
   const tk=st.getAudioTracks()[0];let sr=0;try{sr=(tk.getSettings&&tk.getSettings().sampleRate)||0}catch(e){}
   if(sr&&Math.abs(sr-a.sampleRate)>1){try{const b=new AudioCtx({sampleRate:sr});a.close().catch(()=>{});a=b;b.resume().catch(()=>{})}catch(e){}}
   if(a.state!=='running')try{await Promise.race([a.resume(),new Promise(r=>setTimeout(r,400))])}catch(e){}
-  MIC.ctx=a;MIC.stream=st;MIC.sr=sr;MIC.cb=cb;
+  MIC.ctx=a;MIC.stream=st;MIC.sr=sr;MIC.cb=cb;MIC.label=(tk.label||'').slice(0,40);
   MIC.src=a.createMediaStreamSource(st);
-  MIC.tr=makeTracker(a.sampleRate);
+  MIC.tr=makeDetector(a.sampleRate);   // suivi de hauteur + spectre (fenêtre ~170 ms)
   MIC.an=a.createAnalyser();MIC.an.fftSize=MIC.tr.N;MIC.an.smoothingTimeConstant=0;
   MIC.buf=new Float32Array(MIC.tr.N);
   MIC.z=a.createGain();MIC.z.gain.value=0;
@@ -698,7 +886,7 @@ function onTest(o){
   $('#mtN').textContent=h!=null?midiName(h,false):'…';
   $('#mtF').textContent=o.midi!=null?`${Math.round(o.f)} Hz · netteté ${Math.round(o.c*100)} %`:'';
   const ar=MIC.ctx?MIC.ctx.sampleRate:0;
-  $('#mtD').textContent=`Niveau ${Math.round(dbOf(o.rms))} dB · ${MIC.sr&&MIC.sr!==ar?`micro ${MIC.sr} Hz ≠ analyse ${ar} Hz`:`${ar} Hz`}`;
+  $('#mtD').textContent=`${MIC.label?`Entrée : ${MIC.label} · `:''}Niveau ${Math.round(dbOf(o.rms))} dB · ${MIC.sr&&MIC.sr!==ar?`micro ${MIC.sr} Hz ≠ analyse ${ar} Hz`:`${ar} Hz`}`;
   if(o.note!=null){
     mtH.push(midiName(o.note,false));if(mtH.length>10)mtH.shift();
     $('#mtH').innerHTML=mtH.map(x=>`<span>${esc(x)}</span>`).join('');
@@ -807,7 +995,8 @@ function rangeOpts(c,sel){const[a,b]=RNG[c];let h='';for(let d=a;d<=b;d++)h+=`<o
 
 function prefsHTML(smart){
   return `<div class="sec"><h2>Micro</h2>
-  <p class="note" style="margin-top:0">Tu joues sur ton vrai piano : l'appli écoute avec le micro de l'iPhone et valide la note. Pose l'iPhone sur le pupitre, près des cordes, et joue les notes une à une, sans pédale.</p>
+  <p class="note" style="margin-top:0">Tu joues sur ton vrai piano : l'appli écoute avec le micro de l'iPhone et valide la note. Pose l'iPhone sur le pupitre, près des cordes ou des haut-parleurs, et joue les notes une à une, sans pédale. Les voix et les bruits plus faibles que ton piano sont ignorés.</p>
+  <p class="note">Piano numérique avec prise USB (par exemple Yamaha P-145) : relié à l'iPhone par un câble USB, il peut envoyer son son directement à l'appli, sans aucun bruit de la pièce. « Tester le micro » indique l'entrée utilisée.</p>
   <button class="tog" data-t="p.exact">Octave exacte (Do3 et Do4 ne comptent pas pareil)<i class="sw"></i></button>
   <div class="row" style="margin-top:12px"><button class="btn ghost sm" data-act="mictest">Tester le micro</button></div>
   ${FRAMED?`<p class="note warn">Ouverte dans claude.ai, l'appli n'a pas accès au micro : ouvre-la depuis ton écran d'accueil (la version GitHub).</p>`:''}
@@ -991,7 +1180,10 @@ function advance(now,wrong){
     wrong?1000:over||fin?350:120);
 }
 /* Bandeau « J'entends » */
-const J=makeJudge();
+/* Le niveau de ton piano au micro est retenu : une voix ou un bruit nettement plus faible ne compte pas comme fausse note. */
+const LVLK='noteanote.lvl';
+const J=makeHybrid({ref:(()=>{try{return +localStorage.getItem(LVLK)||0}catch(e){return 0}})(),t:performance.now(),
+  save:(()=>{let last=0;return v=>{const n=Date.now();if(n-last<3000)return;last=n;try{localStorage.setItem(LVLK,String(v))}catch(e){}}})()});
 let gHear=makeHear(), earShow=0;
 function earSay(label,ok){
   $('#earT').innerHTML=`J'entends <b class="${ok?'ok':'bad'}">${esc(label)}</b>`;earShow=performance.now();
