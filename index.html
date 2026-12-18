@@ -42,6 +42,9 @@ main{max-width:640px;margin:0 auto;padding:16px 16px calc(96px + env(safe-area-i
 
 .paper{background:var(--paper);color:#111;border-radius:18px;padding:14px 12px 10px;border:1px solid var(--line);box-shadow:0 10px 30px -18px #0006}
 .pv svg{display:block;width:100%;height:auto;max-height:260px}
+#spv{max-height:320px;overflow:auto}
+.grp{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:12px 2px 0}
+.grp:first-child{margin-top:0}
 
 .seg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border:1.5px solid var(--ink);border-radius:12px;overflow:hidden}
 .seg button{background:var(--bg);border:0;border-left:1.5px solid var(--ink);min-height:46px;font-weight:650;padding:0 4px}
@@ -231,19 +234,29 @@ nav.tabs button[aria-selected=true]{color:#fff;border-top-color:var(--felt)}
     <div class="listen"><button class="btn ghost sm" id="listen">▶ Écouter</button></div></div>
 
   <div class="sec"><h2>Clé</h2>
-    <div class="seg" data-k="sc.clef"><button data-v="G">Sol</button><button data-v="F">Fa</button></div>
+    <div class="seg" data-k="sc.clef"><button data-v="G">Sol</button><button data-v="F">Fa</button><button data-v="GF">Les deux</button></div>
   </div>
 
   <div class="sec"><h2>Tonalité</h2>
-    <div class="seg" data-k="sc.mode"><button data-v="maj">Majeur</button><button data-v="min">Mineur harmonique</button></div>
+    <div class="seg" data-k="sc.mode"><button data-v="maj">Majeur</button><button data-v="min">Mineur</button></div>
+    <div class="seg" data-k="sc.mt" id="mtSeg" style="margin-top:8px"><button data-v="nat">Naturel</button><button data-v="harm">Harmonique</button><button data-v="mel">Mélodique</button></div>
     <div class="row" id="keys" style="margin-top:10px"></div>
   </div>
 
   <div class="sec"><h2>Exercice</h2><div class="opts" id="pats"></div></div>
 
+  <div class="sec" id="rndSec"><h2>Au hasard</h2>
+    <p class="lbl">Sauts</p>
+    <div class="seg" data-k="sc.jump"><button data-v="v">Voisines</button><button data-v="m">Moyens</button><button data-v="g">Grands</button><button data-v="e">Énormes</button></div>
+    <p class="note" id="jumpNote"></p>
+    <p class="lbl">Nombre de notes</p>
+    <div class="seg" data-k="sc.len"><button data-v="16">16</button><button data-v="24">24</button><button data-v="32">32</button><button data-v="48">48</button></div>
+    <button class="tog" data-t="sc.chro" style="margin-top:12px">Altérations accidentelles (♯ ♭ ♮ hors de la gamme)<i class="sw"></i></button>
+  </div>
+
   <div class="sec"><h2>Octaves</h2>
     <div class="row" id="octs"></div>
-    <p class="note">Choisis une ou plusieurs octaves : l'exercice s'enchaîne de l'une à l'autre.</p>
+    <p class="note">Touche plusieurs octaves pour un exercice plus long : gammes et arpèges les parcourent d'une traite, et les notes au hasard peuvent faire de plus grands sauts.</p>
   </div>
 
   <div class="sec"><h2>Lecture</h2>
@@ -324,7 +337,7 @@ const SYM={'-1':'♭','0':'♮','1':'♯'};
 const FO=[6,2,5,1,4,0,3], SO=[3,0,4,1,5,2,6];  // ordre des bémols / des dièses
 const KSP={'-1':[4,7,3,6,2,5,1],'1':[8,5,9,6,3,7,4]}; // positions à la clé de Sol (clé de Fa : -2)
 const BOT={G:30,F:18};                       // note de la 1re ligne : Mi (clé de Sol), Sol (clé de Fa)
-const RNG={G:[24,44],F:[12,32]};             // jusqu'à 3 lignes supplémentaires
+const RNG={G:[24,44],F:[12,32],GF:[12,44]};             // jusqu'à 3 lignes supplémentaires
 const GW={w:1.688,q:1.18,'-1':.904,'0':.672,'1':.996};
 const oc=d=>Math.floor(d/7), lt=d=>mod(d,7);
 const pPos=(c,d)=>d-BOT[c];
@@ -334,7 +347,7 @@ function kAlt(ks,l){if(ks<0)return FO.slice(0,-ks).includes(l)?-1:0;if(ks>0)retu
 /* ---------- État ---------- */
 const DEF={
   notes:{clef:'G',gLo:28,gHi:35,fLo:21,fHi:28,ks:0,flats:false,sharps:false,nats:false,freq:0.3,count:20,maxErr:5,wait:1},
-  sc:{clef:'G',mode:'maj',key:'C',pat:'p5',oct:{},showKs:true,maxErr:3},
+  sc:{clef:'G',mode:'maj',mt:'harm',key:'C',pat:'p5',oct:{},showKs:true,maxErr:3,jump:'m',len:24,chro:false},
   p:{notation:'fr',smart:true,exact:true}
 };
 let C, P, H=[], R={}, ST={}, tab='notes';
@@ -347,7 +360,7 @@ const nName=(l,a)=>NM()[l]+(a?SYM[a]:'');
 const octN=d=>P.notation==='en'?oc(d):oc(d)-1;   // en français, Do3 = Do central
 const nFull=(d,a)=>nName(lt(d),a)+octN(d);
 function pcName(pc,flat){const i=NAT.indexOf(pc);if(i>=0)return NM()[i];return flat?NM()[NAT.indexOf(pc+1)]+'♭':NM()[NAT.indexOf(pc-1)]+'♯'}
-const clefName=c=>c==='G'?'Sol':'Fa';
+const clefName=c=>c==='G'?'Sol':c==='F'?'Fa':'Sol et Fa';
 const midiName=(m,flat)=>pcName(mod(m,12),flat)+(Math.floor(m/12)-(P.notation==='en'?1:2));
 const FRAMED=(()=>{try{return window.top!==window||/claude\.ai|claudeusercontent/.test(location.host)}catch(e){return true}})();
 
@@ -417,9 +430,10 @@ function score(o){
 
 /* Suite de notes en lignes (gammes) */
 function drawSeq(el,seq,clef,ks,cur,labels,curCls='cur'){
+  const st=clef==='GF'?['G','F']:[clef];
   const cw=el.clientWidth||340, px=Math.max(9,Math.min(13,cw/27)), avail=(cw-4)/px;
-  const hdr=.3+.8+3.4+Math.abs(ks)*(ks<0?1:1.1)+(ks?1:.3);
-  let t=-99,b=99;for(const n of seq){const[a,z]=itemExt(pPos(clef,n.d),n.sh,'q');t=Math.max(t,a);b=Math.min(b,z)}
+  const hdr=(st.length>1?1.4:0)+.3+.8+3.4+Math.abs(ks)*(ks<0?1:1.1)+(ks?1:.3);
+  const ext=st.map(c=>{let t=-99,b=99;for(const n of seq)if(n.c===c){const[a,z]=itemExt(pPos(c,n.d),n.sh,'q');t=Math.max(t,a);b=Math.min(b,z)}return[t,b]});
   const lines=[];let line=[],x=.6;
   seq.forEach((n,i)=>{
     const acc=n.sh!=null?1.25:0, need=acc+1.18+1.6;
@@ -429,10 +443,10 @@ function drawSeq(el,seq,clef,ks,cur,labels,curCls='cur'){
   if(line.length)lines.push({items:line,w:x});
   el.innerHTML=lines.map((ln,li)=>{
     const last=li===lines.length-1;
-    const items=ln.items.map(({i,n,x})=>({s:0,d:n.d,sh:n.sh,head:'q',x,
+    const items=ln.items.map(({i,n,x})=>({s:Math.max(0,st.indexOf(n.c)),d:n.d,sh:n.sh,head:'q',x,
       cls:i===cur?curCls:(n.st||''),hl:i===cur,
       lab:n.st?nName(lt(n.d),n.a):'',labCls:n.st||''}));
-    const r=score({staves:[clef],ks,items,ext:[[t,b]],w:last?ln.w+.9:Math.max(ln.w,avail-hdr),labels,end:last});
+    const r=score({staves:st,ks,items,ext,w:last?ln.w+.9:Math.max(ln.w,avail-hdr),labels,end:last});
     return r.svg.replace('<svg ',`<svg width="${f1(r.W/SP*px)}" height="${f1(r.H/SP*px)}" `);
   }).join('');
   const c=el.querySelector('.n.cur');
@@ -929,56 +943,150 @@ function pickNote(){
 
 /* ---------- Gammes ---------- */
 const KEYS={
-  maj:[['C',0,0,0],['G',4,0,1],['D',1,0,2],['A',5,0,3],['E',2,0,4],['F',3,0,-1],['Bb',6,-1,-2],['Eb',2,-1,-3],['Ab',5,-1,-4]],
-  min:[['A',5,0,0],['E',2,0,1],['D',1,0,-1],['G',4,0,-2],['C',0,0,-3],['F',3,0,-4]]
+  maj:[['C',0,0,0],['G',4,0,1],['D',1,0,2],['A',5,0,3],['E',2,0,4],['B',6,0,5],['F#',3,1,6],['F',3,0,-1],['Bb',6,-1,-2],['Eb',2,-1,-3],['Ab',5,-1,-4],['Db',1,-1,-5],['Gb',4,-1,-6]],
+  min:[['A',5,0,0],['E',2,0,1],['B',6,0,2],['F#',3,1,3],['C#',0,1,4],['D',1,0,-1],['G',4,0,-2],['C',0,0,-3],['F',3,0,-4],['Bb',6,-1,-5],['Eb',2,-1,-6]]
 };
-const INT={maj:[0,2,4,5,7,9,11],min:[0,2,3,5,7,8,11]};
+/* Échelles. Mineur mélodique : 6e et 7e haussées en montant, naturelles en descendant. */
+const INT={maj:[0,2,4,5,7,9,11],nat:[0,2,3,5,7,8,10],harm:[0,2,3,5,7,8,11],mel:[0,2,3,5,7,9,11]};
+const MT={nat:'naturel',harm:'harmonique',mel:'mélodique'};
+const scMode=()=>C.sc.mode==='maj'?'maj':(MT[C.sc.mt]?C.sc.mt:'harm');
+const modeName=()=>C.sc.mode==='maj'?'majeur':'mineur '+MT[scMode()];
+const keyList=()=>KEYS[C.sc.mode==='maj'?'maj':'min'];
+let rk=null;   // tonalité tirée au hasard (nouvelle à chaque partie)
+function tonic(){
+  const L=keyList();let id=C.sc.key;
+  if(id==='rnd'){if(!rk||!L.some(x=>x[0]===rk))rk=L[Math.floor(Math.random()*L.length)][0];id=rk}
+  const t=L.find(x=>x[0]===id)||L[0];return{id:t[0],l:t[1],a:t[2],ks:t[3]};
+}
+const staffOf=(clef,d)=>clef==='GF'?(d>=28?'G':'F'):clef;
+/* k : degré (0 = tonique de départ), x : altération accidentelle (+1 / −1 demi-ton), up : sens (mineur mélodique) */
+function degNote(t,d0,k,mode,showKs,clef,x=0,up=true){
+  const sc=mode==='mel'&&!up?INT.nat:INT[mode];
+  const d=d0+k, l=lt(d), m=midi(d0,t.a)+sc[mod(k,7)]+12*Math.floor(k/7)+x, a=m-midi(d,0), ka=showKs?kAlt(t.ks,l):0;
+  return{c:staffOf(clef,d),d,a,midi:m,sh:a===ka?null:a};
+}
+const degName=(t,k)=>{const n=degNote(t,28+t.l,k,scMode(),false,'G');return nName(lt(n.d),n.a)};
+const rngA=(a,b)=>{const r=[];if(a<=b)for(let i=a;i<=b;i++)r.push(i);else for(let i=a;i>=b;i--)r.push(i);return r};
+/* intervalle brisé de s degrés : montée puis descente */
+const brk=(n,s)=>{const r=[];for(let k=0;k<=7*n-s;k++)r.push(k,k+s);for(let k=7*n;k>=s;k--)r.push(k,k-s);return r};
+const grp=(n,g)=>{const r=[];for(let k=0;k<=7*n-g+1;k++)for(let j=0;j<g;j++)r.push(k+j);for(let k=7*n;k>=g-1;k--)for(let j=0;j<g;j++)r.push(k-j);return r};
+const arp=(n,T)=>{const u=[];for(let i=0;i<n;i++)for(const k of T)u.push(7*i+k);u.push(7*n);return[...u,...u.slice(0,-1).reverse()]};
+/* Chaque exercice : per = motif répété à chaque octave choisie ; gen(n) = sur n octaves d'une traite.
+   Propriété tenue par chacun : sur n octaves, il descend aussi bas et monte 7(n-1) degrés plus haut que sur une seule. */
 const PATS=[
-  {id:'p5',deg:[0,1,2,3,4]},
-  {id:'p5r',deg:[0,1,2,3,4,3,2,1,0]},
-  {id:'t3',deg:[0,2,0]},
-  {id:'a5',deg:[0,2,4,2,0]},
-  {id:'a8',deg:[0,2,4,7,4,2,0]},
-  {id:'g8',deg:[0,1,2,3,4,5,6,7]},
-  {id:'g8d',deg:[7,6,5,4,3,2,1,0]},
-  {id:'g8r',deg:[0,1,2,3,4,5,6,7,6,5,4,3,2,1,0]},
-  {id:'tie',deg:[0,2,1,3,2,4,3,5,4,6,5,7]},
-  {id:'rnd',deg:null}
+  {id:'p5',cat:0,per:[0,1,2,3,4]},
+  {id:'p5r',cat:0,per:[0,1,2,3,4,3,2,1,0]},
+  {id:'a5',cat:0,per:[0,2,4,2,0]},
+  {id:'g8',cat:1,gen:n=>rngA(0,7*n)},
+  {id:'g8d',cat:1,gen:n=>rngA(7*n,0)},
+  {id:'g8r',cat:1,gen:n=>[...rngA(0,7*n),...rngA(7*n-1,0)]},
+  {id:'q3',cat:1,gen:n=>grp(n,3)},
+  {id:'q4',cat:1,gen:n=>grp(n,4)},
+  {id:'tie',cat:2,gen:n=>brk(n,2)},
+  {id:'i4',cat:2,gen:n=>brk(n,3)},
+  {id:'i5',cat:2,gen:n=>brk(n,4)},
+  {id:'i6',cat:2,gen:n=>brk(n,5)},
+  {id:'i8',cat:2,gen:n=>{const r=[];for(let k=0;k<=7*n;k++)r.push(k,k+7);for(let k=7*n-1;k>=0;k--)r.push(k+7,k);return r}},
+  {id:'a8',cat:3,gen:n=>arp(n,[0,2,4])},
+  {id:'a7',cat:3,gen:n=>arp(n,[0,2,4,6])},
+  {id:'ainv',cat:3,gen:n=>{const u=[];for(let k=0;k<=7*n+7;k++)if([0,2,4].includes(mod(k,7)))u.push(k);const r=[];for(let i=0;i<=3*n;i++)r.push(...u.slice(i,i+4));return r}},
+  {id:'adeg',cat:3,gen:n=>{const r=[];for(let k=0;k<=7*n;k++)r.push(k,k+2,k+4);return r}},
+  {id:'cad',cat:3,per:[0,2,4,0,3,5,-1,1,4,0,2,4]},
+  {id:'rnd',cat:4,rnd:true},
+  {id:'rarp',cat:4,rnd:true},
 ];
-function tonic(){const L=KEYS[C.sc.mode], t=L.find(x=>x[0]===C.sc.key)||L[0];return{id:t[0],l:t[1],a:t[2],ks:t[3]}}
-function degNote(t,d0,k,mode,showKs,clef){
-  const d=d0+k, l=lt(d), m=midi(d0,t.a)+INT[mode][mod(k,7)]+12*Math.floor(k/7), a=m-midi(d,0), ka=showKs?kAlt(t.ks,l):0;
-  return{c:clef,d,a,midi:m,sh:a===ka?null:a};
-}
-const degName=(t,k)=>{const n=degNote(t,28+t.l,k,C.sc.mode,false,'G');return nName(lt(n.d),n.a)};
+const CATS=['Cinq doigts','Gammes','Intervalles brisés','Arpèges et accords','Au hasard'];
+const JUMPS={v:[[1,3],[2,1]],m:[[2,1],[3,1],[4,1]],g:[[4,1],[5,1],[6,1],[7,1]],e:[[7,1],[8,1],[9,1],[10,1],[11,1],[12,1],[13,1],[14,1]]};
 function patLabel(p,t){
-  const N=k=>degName(t,k);
-  return{p5:[0,1,2,3,4].map(N).join(' '),p5r:[0,1,2,3,4].map(N).join(' ')+' … et retour',t3:`${N(0)} ${N(2)} ${N(0)}`,
-    a5:`${N(0)} ${N(2)} ${N(4)} ${N(2)} ${N(0)}`,a8:`Arpège ${N(0)} ${N(2)} ${N(4)} ${N(0)}`,g8:`Gamme montante ${N(0)} → ${N(0)}`,
-    g8d:`Gamme descendante ${N(0)} → ${N(0)}`,g8r:'Gamme montante et descendante',tie:`Tierces : ${N(0)} ${N(2)}, ${N(1)} ${N(3)}…`,
-    rnd:'Mélodie au hasard (notes voisines)'}[p.id];
+  const N=k=>degName(t,k), L=a=>a.map(N).join(' ');
+  return{p5:L([0,1,2,3,4]),p5r:L([0,1,2,3,4])+' … et retour',a5:L([0,2,4,2,0]),
+    g8:'Gamme montante',g8d:'Gamme descendante',g8r:'Gamme montante et descendante',
+    q3:`Groupes de 3 : ${L([0,1,2])}, ${L([1,2,3])}…`,q4:`Groupes de 4 : ${L([0,1,2,3])}, ${L([1,2,3,4])}…`,
+    tie:`Tierces : ${L([0,2])}, ${L([1,3])}…`,i4:`Quartes : ${L([0,3])}, ${L([1,4])}…`,i5:`Quintes : ${L([0,4])}, ${L([1,5])}…`,
+    i6:`Sixtes : ${L([0,5])}, ${L([1,6])}…`,i8:`Octaves : ${N(0)} ${N(0)}, ${N(1)} ${N(1)}…`,
+    a8:`Arpège ${L([0,2,4,7])}`,a7:`Arpège de 7e ${L([0,2,4,6])}`,ainv:`Arpège renversé : ${L([0,2,4,7])}, ${L([2,4,7,9])}…`,
+    adeg:`Accord sur chaque degré : ${L([0,2,4])}, ${L([1,3,5])}…`,cad:'Cadence I – IV – V – I en accords brisés',
+    rnd:'Notes au hasard',rarp:'Accords brisés au hasard'}[p.id]||p.id;
 }
-function walk(n=16){const r=[0];let k=0;while(r.length<n){let s=[-1,1,-1,1,-2,2,-1,1,1][Math.floor(Math.random()*9)];if(k+s<0||k+s>7)s=-s;k+=s;r.push(k)}return r}
-let pw=walk();
 const curPat=()=>PATS.find(p=>p.id===C.sc.pat)||PATS[0];
+const patSpan=p=>p.rnd?[0,7]:(()=>{const g=p.per||p.gen(1);return[Math.min(...g),Math.max(...g)]})();
 function octOpts(){
-  const t=tonic(), degs=curPat().deg||[0,7], lo=Math.min(...degs), hi=Math.max(...degs), [a,b]=RNG[C.sc.clef], r=[];
+  const t=tonic(), [lo,hi]=patSpan(curPat()), [a,b]=RNG[C.sc.clef], r=[];
   for(let o=0;o<=7;o++){const d0=o*7+t.l;if(d0+lo>=a&&d0+hi<=b)r.push(o)}
   return r;
 }
 function bestOct(opts){
-  const t=tonic(), degs=curPat().deg||[0,1,2,3,4,5,6,7];
+  const t=tonic(), p=curPat(), degs=p.rnd?rngA(0,7):(p.per||p.gen(1));
   let best=opts[0], bc=1e9;
-  for(const o of opts){let c=0;for(const k of degs){const p=pPos(C.sc.clef,o*7+t.l+k);c+=Math.max(0,-p,p-8)}if(c<bc){bc=c;best=o}}
+  for(const o of opts){let c=0;for(const k of degs){const d=o*7+t.l+k,q=pPos(staffOf(C.sc.clef,d),d);c+=Math.max(0,-q,q-8)}if(c<bc){bc=c;best=o}}
   return best;
 }
 const octKey=()=>C.sc.clef+C.sc.mode+C.sc.key;
-function selOct(){const v=octOpts();let s=(C.sc.oct[octKey()]||[]).filter(o=>v.includes(o));if(!s.length&&v.length)s=[bestOct(v)];return s.sort((a,b)=>a-b)}
+/* Octaves choisies : toujours une suite continue */
+function selOct(){
+  const v=octOpts();if(!v.length)return[];
+  const s=(C.sc.oct[octKey()]||[]).filter(o=>v.includes(o));
+  if(!s.length)return growOct([bestOct(v)],v);
+  const a=Math.min(...s), z=Math.max(...s);return rngA(a,z).filter(o=>v.includes(o));
+}
+/* au hasard avec sauts : assez d'octaves pour sauter (2, ou 3 avec les deux clés pour les énormes) */
+function growOct(o,v){
+  const want=!curPat().rnd||C.sc.jump==='v'||C.sc.jump==='m'?1:C.sc.jump==='e'&&C.sc.clef==='GF'?3:2;
+  while(o.length<want){const a=o[0],z=o[o.length-1];if(v.includes(z+1))o=[...o,z+1];else if(v.includes(a-1))o=[a-1,...o];else break}
+  return o;
+}
+function tapOct(o){
+  let s=selOct();const a=s[0], z=s[s.length-1];
+  if(!s.includes(o))s=rngA(Math.min(a,o),Math.max(z,o));
+  else if(s.length>1&&(o===a||o===z))s=s.filter(x=>x!==o);
+  else s=[o];
+  C.sc.oct[octKey()]=s;
+}
+/* Au hasard : suite de degrés (et altérations), gardée tant que les réglages ne changent pas, puis retirée à chaque partie */
+let pw=null;
+function rndSeq(n){
+  const p=curPat(), hi=7*n, J=JUMPS[C.sc.jump]||JUMPS.m, len=C.sc.len||24, out=[];
+  const mk=k=>({k,alt:!!C.sc.chro&&Math.random()<.3,sg:Math.random()<.5?-1:1});
+  const pick=(k,set,top=hi)=>{const c=[];for(const[s,w]of set)for(const dir of[-1,1]){const q=k+dir*s;if(q>=0&&q<=top)for(let i=0;i<w;i++)c.push(q)}
+    return c.length?c[Math.floor(Math.random()*c.length)]:(k>top/2?0:top)};
+  if(p.id==='rarp'){
+    const SH=[[0,2,4],[2,4,7],[4,7,9]];   // accord et ses deux renversements
+    let b=Math.floor(Math.random()*(hi-4));
+    while(out.length+3<=len){
+      const sh=SH[Math.floor(Math.random()*3)], w=sh[2]-sh[0];b=Math.min(b,hi-w);
+      const ch=sh.map(o=>b+o-sh[0]);if(Math.random()<.5)ch.reverse();if(out.length&&out[out.length-1].k===ch[0])ch.reverse();
+      out.push(...ch.map(mk));
+      b=pick(b,J,hi-4);
+    }
+    return out;
+  }
+  let k=Math.floor(Math.random()*(hi+1));out.push(mk(k));
+  while(out.length<len){k=pick(k,J);out.push(mk(k))}
+  return out;
+}
+const rndKey=()=>[curPat().id,C.sc.jump,C.sc.len,!!C.sc.chro,selOct().join('-')].join('|');
 function buildSeq(){
-  const t=tonic(), p=curPat(), seq=[];
-  for(const o of selOct()){const d0=o*7+t.l;for(const k of(p.deg||pw))seq.push(degNote(t,d0,k,C.sc.mode,C.sc.showKs,C.sc.clef))}
+  const t=tonic(), p=curPat(), mode=scMode(), oc=selOct(), seq=[];
+  if(!oc.length)return seq;
+  const d0=oc[0]*7+t.l, n=oc.length;
+  let items;
+  if(p.rnd){if(!pw||pw.key!==rndKey())pw={key:rndKey(),it:rndSeq(n)};items=pw.it}
+  else if(p.per){items=[];for(let i=0;i<n;i++)for(const k of p.per)items.push({k:k+7*i})}
+  else items=p.gen(n).map(k=>({k}));
+  items.forEach((it,i)=>{
+    const nx=items[i+1], pv=items[i-1], up=nx?nx.k>=it.k:(!pv||it.k>=pv.k), last=seq[seq.length-1];
+    let n0=degNote(t,d0,it.k,mode,C.sc.showKs,C.sc.clef,0,up);
+    if(it.alt){   // altération accidentelle : on s'écarte d'un demi-ton de la gamme
+      const l=lt(n0.d), x=n0.a>0?-1:n0.a<0?1:(l===2||l===6)?-1:(l===0||l===3)?1:it.sg;
+      const n1=degNote(t,d0,it.k,mode,C.sc.showKs,C.sc.clef,x,up);
+      if(Math.abs(n1.a)<=1&&(!last||last.midi!==n1.midi))n0=n1;
+    }
+    if(p.rnd&&last&&last.midi===n0.midi)return;
+    seq.push(n0);
+  });
   return seq;
 }
+const newRound=()=>{pw=null;if(C.sc.key==='rnd')rk=null};
 
 /* ---------- Réglages : rendu ---------- */
 function ref(path){const[a,b]=path.split('.');return[a==='p'?P:C[a],b]}
@@ -1034,14 +1142,20 @@ function renderNotes(){
 }
 
 function renderSc(){
-  const c=C.sc, t=tonic();
-  $('#keys').innerHTML=KEYS[c.mode].map(([id,l,a])=>`<button class="chip" data-key="${id}" aria-pressed="${id===t.id}">${esc(nName(l,a))}</button>`).join('');
-  $('#pats').innerHTML=PATS.map(p=>`<button class="opt" data-pat="${p.id}" aria-pressed="${p.id===curPat().id}"><b>${esc(patLabel(p,t))}</b><small>${p.deg?p.deg.length:16} notes</small></button>`).join('');
-  const os=octOpts(), sel=selOct();
-  $('#octs').innerHTML=os.length?os.map(o=>{const d0=o*7+t.l;return`<button class="chip" data-oct="${o}" aria-pressed="${sel.includes(o)}">Depuis ${esc(nFull(d0,t.a))}${d0===28&&!t.a?' · central':''}</button>`}).join(''):'<p class="empty">Aucune octave possible dans cette clé.</p>';
+  const c=C.sc, t=tonic(), cp=curPat(), sel=selOct(), n=Math.max(1,sel.length);
+  $('#mtSeg').hidden=c.mode==='maj';
+  $('#keys').innerHTML=keyList().map(([id,l,a])=>`<button class="chip" data-key="${id}" aria-pressed="${c.key===id}">${esc(nName(l,a))}</button>`).join('')
+    +`<button class="chip" data-key="rnd" aria-pressed="${c.key==='rnd'}">Au hasard</button>`;
+  const cnt=p=>p.rnd?(p.id==='rarp'?c.len-c.len%3:c.len):(p.per?p.per.length*n:p.gen(n).length);
+  $('#pats').innerHTML=CATS.map((h,ci)=>`<p class="grp">${esc(h)}</p>`+PATS.filter(p=>p.cat===ci).map(p=>
+    `<button class="opt" data-pat="${p.id}" aria-pressed="${p.id===cp.id}"><b>${esc(patLabel(p,t))}</b><small>${cnt(p)} notes</small></button>`).join('')).join('');
+  $('#rndSec').hidden=!cp.rnd;
+  $('#jumpNote').textContent={v:'Notes voisines : secondes et tierces.',m:'De la tierce à la quinte.',g:'De la quinte à l\'octave.',e:"De l'octave à deux octaves : choisis 2 ou 3 octaves, ou les deux clés."}[c.jump]||'';
+  const os=octOpts();
+  $('#octs').innerHTML=os.length?os.map(o=>{const d0=o*7+t.l;return`<button class="chip" data-oct="${o}" aria-pressed="${sel.includes(o)}">Depuis ${esc(nFull(d0,t.a))}${d0===28&&!t.a?' · central':''}</button>`}).join(''):'<p class="empty">Aucune octave possible dans cette clé : choisis une autre clé, ou les deux.</p>';
   const seq=buildSeq();
   drawSeq($('#spv'),seq,c.clef,c.showKs?t.ks:0,-1,false);
-  $('#scap').textContent=`${nName(t.l,t.a)} ${c.mode==='maj'?'majeur':'mineur harmonique'} · clé de ${clefName(c.clef)} · ${seq.length} notes${c.pat==='rnd'?' · nouvelle mélodie à chaque partie':''}`;
+  $('#scap').textContent=`${nName(t.l,t.a)} ${modeName()}${c.key==='rnd'?' (tirée au hasard)':''} · ${c.clef==='GF'?'clés de Sol et Fa':'clé de '+clefName(c.clef)} · ${seq.length} notes${cp.rnd||c.key==='rnd'?' · nouveau tirage à chaque partie':''}`;
   $('#goSc').textContent=`Commencer · ${seq.length} notes`;
   $('#goSc').disabled=!seq.length;
 }
@@ -1068,8 +1182,10 @@ function changed(k){
   const c=C.notes;
   if(k==='notes.gLo'&&c.gLo>c.gHi)c.gHi=c.gLo;if(k==='notes.gHi'&&c.gHi<c.gLo)c.gLo=c.gHi;
   if(k==='notes.fLo'&&c.fLo>c.fHi)c.fHi=c.fLo;if(k==='notes.fHi'&&c.fHi<c.fLo)c.fLo=c.fHi;
-  if(k==='sc.mode'&&!KEYS[C.sc.mode].some(x=>x[0]===C.sc.key))C.sc.key=KEYS[C.sc.mode][0][0];
-  if(k==='sc.pat'&&C.sc.pat==='rnd')pw=walk();
+  if(k==='sc.mode'&&C.sc.key!=='rnd'&&!keyList().some(x=>x[0]===C.sc.key))C.sc.key=keyList()[0][0];
+  if(k==='sc.mode'||k==='sc.key')rk=null;
+  // grands sauts au hasard : il faut de la place, on élargit à 2 octaves (3 avec les deux clés)
+  if(['sc.jump','sc.pat','sc.clef'].includes(k)&&curPat().rnd){const o=selOct();if(o.length)C.sc.oct[octKey()]=growOct(o,octOpts())}
   save();render();
 }
 
@@ -1108,9 +1224,10 @@ async function startGame(mode){
   }else{
     const c=C.sc, t=tonic(), seq=buildSeq();
     if(!seq.length)return;
+    const cp=curPat();
     G={mode,seq,total:seq.length,max:c.maxErr,clef:c.clef,ks:c.showKs?t.ks:0};
-    G.sig='S'+JSON.stringify([c.clef,c.mode,c.key,c.pat,selOct(),c.showKs,c.maxErr]);
-    G.sum=`${nName(t.l,t.a)} ${c.mode==='maj'?'maj.':'min.'} · ${patLabel(curPat(),t)} · clé de ${clefName(c.clef)}${selOct().length>1?` · ${selOct().length} octaves`:''}`;
+    G.sig='S'+JSON.stringify([c.clef,scMode(),c.key,c.pat,selOct(),c.showKs,c.maxErr,cp.rnd?[c.jump,c.len,!!c.chro]:0]);
+    G.sum=`${c.key==='rnd'?'Tonalité au hasard':nName(t.l,t.a)+' '+(c.mode==='maj'?'maj.':'min. '+MT[scMode()])} · ${patLabel(cp,t)}${cp.rnd?` · sauts ${({v:'voisins',m:'moyens',g:'grands',e:'énormes'})[c.jump]}${c.chro?' · altérations':''}`:''} · ${c.clef==='GF'?'clés de Sol et Fa':'clé de '+clefName(c.clef)}${selOct().length>1?` · ${selOct().length} octaves`:''}`;
   }
   Object.assign(G,{i:0,err:0,res:[],lock:true,cur:null,prev:null,fb:'',done:false,t0:0,
     wait:mode==='sc'||!!C.notes.wait});
@@ -1210,7 +1327,7 @@ function end(win){
   let rec=false;
   if(win){r.ok++;if(r.best==null||ms<r.best){r.best=ms;rec=prevBest!=null}}
   H.push({ts:Date.now(),sum:G.sum,tot:G.total,done:G.i,err:G.err,ms,ok:win});if(H.length>80)H=H.slice(-80);
-  if(G.mode==='sc'&&C.sc.pat==='rnd')pw=walk();
+  if(G.mode==='sc')newRound();
   save();
   $('#eK').textContent=win?(G.err===0?'Sans faute, bravo !':'Série réussie'):'Trop de fautes';
   $('#eK').className='kick'+(win?'':' ko');
@@ -1235,7 +1352,7 @@ document.addEventListener('click',e=>{
   if(b.dataset.pre){const[c,lo,hi]=b.dataset.pre.split(':'),p=c==='G'?'g':'f';C.notes[p+'Lo']=+lo;C.notes[p+'Hi']=+hi;changed('notes.range');return}
   if(b.dataset.key){C.sc.key=b.dataset.key;changed('sc.key');return}
   if(b.dataset.pat){C.sc.pat=b.dataset.pat;changed('sc.pat');return}
-  if(b.dataset.oct){const o=+b.dataset.oct;let s=selOct();s=s.includes(o)?(s.length>1?s.filter(x=>x!==o):s):[...s,o];C.sc.oct[octKey()]=s;changed('sc.oct');return}
+  if(b.dataset.oct){tapOct(+b.dataset.oct);changed('sc.oct');return}
   if(b.dataset.tab){tab=b.dataset.tab;save();render();scrollTo(0,0);return}
   if(b.dataset.act==='sndtest'){sndTest();return}
   if(b.dataset.act==='mictest'){micTest();return}

@@ -1,6 +1,8 @@
 # Note à note
 
-Entraîneur de lecture de notes au piano, pensé pour l'iPhone : clé de Sol et clé de Fa, séries chronométrées, gammes et arpèges. On joue sur son vrai piano : le micro du téléphone reconnaît la note et l’octave.
+Entraîneur de lecture de notes au piano, pensé pour l'iPhone : clé de Sol et clé de Fa, séries chronométrées, gammes et arpèges.
+
+Gammes et exercices : 13 tonalités majeures et 11 mineures (naturel, harmonique, mélodique) ou tonalité au hasard, clé de Sol, de Fa ou les deux ; cinq doigts, gammes et groupes de 3 ou 4 notes, intervalles brisés (tierces à octaves), arpèges, renversements, accords sur chaque degré, cadence, et un mode au hasard avec des sauts de plus en plus grands (jusqu'à deux octaves) et des altérations accidentelles, sur une à trois octaves. On joue sur son vrai piano : le micro du téléphone reconnaît la note et l’octave.
 
 La reconnaissance combine deux méthodes : un suivi de hauteur (méthode McLeod) et une analyse du spectre qui repère les attaques et les harmoniques de chaque note, même quand les notes précédentes résonnent encore. Une fausse note n'est comptée que si le son ressemble à une note de piano (hauteur stable, son qui tient, aussi fort que les notes jouées) : les voix et les bruits de la pièce plus faibles que le piano sont ignorés. Un piano numérique avec prise USB peut aussi être relié directement à l'iPhone.
 
