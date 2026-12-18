@@ -1,5 +1,5 @@
 // Hors ligne : garde l'appli en cache et la met à jour en arrière-plan.
-const V = 'note-a-note-v6';
+const V = 'note-a-note-v7';
 const PIANO = ['A1','C2','Ds2','Fs2','A2','C3','Ds3','Fs3','A3','C4','Ds4','Fs4','A4','C5','Ds5','Fs5','A5','C6','Ds6','Fs6','A6'].map(n => `piano/${n}.mp3`);
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', ...PIANO];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(ASSETS))); self.skipWaiting(); });

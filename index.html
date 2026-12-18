@@ -303,6 +303,7 @@ nav.tabs button[aria-selected=true]{color:#fff;border-top-color:var(--felt)}
     <div class="kv" id="eKV"></div>
     <div class="mis" id="eMis"></div>
     <div class="two"><button class="btn" id="again">Rejouer</button><button class="btn ghost" id="back">Réglages</button></div>
+    <button class="btn ghost sm" data-act="recshare" style="margin-top:12px">Exporter l'enregistrement de la partie</button>
   </div></div>
 </div>
 
@@ -761,15 +762,15 @@ function makeJudge2(opt={}){
       const Et=o.Eq(tgt);
       if(o.ev&&o.ev.t>armT-30){
         const q=o.ev.q;
-        if(same(q,tgt)){tgt=null;return{ok:true,m:q}}
+        if(same(q,tgt)){tgt=null;return{ok:true,m:q,via:'ev'}}
         if(!(prev!=null&&md(q-prev,12)===0&&o.ev.s<1.2))pend={q,t,amb:rel(q,tgt)};
       }
       // la note attendue domine nettement (attaque manquée)
-      if(!same(tgt,prev)&&same(o.best,tgt)&&Et>PRES){if(!domT)domT=t;if(t-domT>=70){tgt=null;return{ok:true,m:o.best}}}
+      if(!same(tgt,prev)&&same(o.best,tgt)&&Et>PRES){if(!domT)domT=t;if(t-domT>=70){tgt=null;return{ok:true,m:o.best,via:'dom'}}}
       else domT=0;
       if(pend){
         const q=pend.q,Eq=o.Eq(q),age=t-pend.t;
-        if(pend.amb&&same(o.best,tgt)&&Et>PRES){tgt=null;return{ok:true,m:o.best}}   // confusion d'octave : c'était la bonne
+        if(pend.amb&&same(o.best,tgt)&&Et>PRES){tgt=null;return{ok:true,m:o.best,via:'amb'}}   // confusion d'octave : c'était la bonne
         if(counted.has(q))pend=null;
         else if(o.best===q&&Eq>PRES&&age>=(pend.amb?180:60)&&(!pend.amb||Eq>Et*1.2)){counted.add(q);pend=null;return{ok:false,m:q}}
         else if(age>400)pend=null;
@@ -782,35 +783,42 @@ function makeJudge2(opt={}){
    Fausse note : l'autre méthode ne la contredit pas, et le son ressemble à une note de piano :
    – hauteur stable (une voix glisse et vibre),
    – son qui tient (un coup sur la table ou une chaise s'éteint en quelques dizaines de ms),
-   – à peu près aussi fort que les notes que tu viens de jouer (une voix ou un bruit plus loin est bien plus faible). */
+   – à peu près aussi fort que les notes que tu viens de jouer (une voix ou un bruit plus loin est bien plus faible).
+   Et toute note (bonne ou fausse) doit être nouvelle : une attaque, ou une hauteur apparue, après la note précédente.
+   Sinon la note qui résonne encore (ou une de ses harmoniques) pourrait valider la suivante sans qu'on la joue. */
 function makeDetector(sr){
   const tr=makeTracker(sr), sp=makeSpec(sr), n=tr.N;
   return{N:sp.N,step(x,t){const o=tr.step(x.subarray(x.length-n),t);o.sp=sp.step(x,t);return o},reset(){tr.reset()}};
 }
 function makeHybrid(opt={}){   // opt.ref : niveau de ton piano retenu d'une fois sur l'autre ; opt.save(v) pour le retenir
-  const A=makeJudge(), B=makeJudge2();let tgt=null,ex=true;
+  const A=makeJudge(), B=makeJudge2();let tgt=null,ex=true,prev=null,armT=0,okT=-1e9;
+  const seen=new Float64Array(128).fill(-1e9), born=new Float64Array(128).fill(-1e9), seenOk=new Float64Array(128).fill(-1e9);   // hauteurs : dernière fois entendue, début de sa présence
   const md=(a,b)=>((a%b)+b)%b, PRES=.7, ST=35, SUS=.2, LVL=.3, RDEC=60000, WIN=220;
   let curM=null,seg=[],segPk=0,rh=[],ref=opt.ref||0,refT=opt.t||0;
   const rng=()=>{const v=seg.map(s=>s[1]).sort((a,b)=>a-b);if(v.length<3)return 0;return v[Math.ceil(v.length*.9)-1]-v[Math.floor(v.length*.1)]};
   const pianoLike=(q,o,t)=>curM===q&&seg.length>=3&&rng()<=ST&&o.rs>=segPk*SUS&&segPk>=ref*2**(-(t-refT)/RDEC)*LVL;
   return{
-    arm(m,p,t,e){A.arm(m,p,t,e);B.arm(m,p,t,e);tgt=m;ex=e},
+    arm(m,p,t,e){A.arm(m,p,t,e);B.arm(m,p,t,e);tgt=m;ex=e;prev=p;armT=t},
     off(){A.off();B.off();tgt=null},
     step(o,t){
       const o2=o.sp;
       if(o.midi!==curM){curM=o.midi;seg=[];segPk=0}
       if(curM!=null){if(o.c>.8)seg.push([t,1200*Math.log2(o.f/440)]);segPk=Math.max(segPk,o.rs);while(seg.length&&seg[0][0]<t-WIN)seg.shift()}
       rh.push([t,o.rs]);while(rh.length&&rh[0][0]<t-150)rh.shift();
+      if(o.midi!=null&&o.midi>=0&&o.midi<128){if(t-seen[o.midi]>80)born[o.midi]=t;seen[o.midi]=t}
       if(tgt==null)return null;
       const ra=A.step(o,t), rb=B.step(o2,t);
+      const fresh=m=>o.on>okT+50||o2.lastOn>okT+50||(m>=0&&m<128&&born[m]>okT&&okT-seenOk[m]>300);
       if((ra&&ra.ok)||(rb&&rb.ok)){
+        const m=ra&&ra.ok?ra.m:rb.m;
+        if(!(rb&&rb.ok&&rb.via!=='dom')&&!fresh(m)){A.arm(tgt,prev,armT,ex);B.arm(tgt,prev,armT,ex);return null}   // rien de nouveau depuis la note précédente
         let pk=0;for(const z of rh)pk=Math.max(pk,z[1]);ref=pk;refT=t;if(opt.save)opt.save(pk);   // niveau de ton piano
-        tgt=null;return{ok:true,m:ra&&ra.ok?ra.m:rb.m}}
+        tgt=null;okT=t;seenOk.set(seen);return{ok:true,m}}
       const same=(a,b)=>a!=null&&b!=null&&(ex?a===b:md(a-b,12)===0);
       if(ra&&!ra.ok){const q=ra.m;
         const veto=(same(o2.best,tgt)&&o2.Eq(tgt)>PRES)||o2.Eq(q)<.3;
-        if(!veto&&pianoLike(q,o,t))return{ok:false,m:q}}
-      if(rb&&!rb.ok){const q=rb.m;if(o.midi===q&&pianoLike(q,o,t))return{ok:false,m:q}}
+        if(!veto&&pianoLike(q,o,t)&&fresh(q))return{ok:false,m:q}}
+      if(rb&&!rb.ok){const q=rb.m;if(o.midi===q&&pianoLike(q,o,t)&&fresh(q))return{ok:false,m:q}}
       return null;
     }};
 }
@@ -818,6 +826,36 @@ function makeHybrid(opt={}){   // opt.ref : niveau de ton piano retenu d'une foi
 /* Micro : un contexte audio à part, à la fréquence du micro (sinon iOS peut livrer un son faussé ou muet). */
 const MIC={on:false,ctx:null,stream:null,src:null,an:null,z:null,tr:null,buf:null,raf:0,last:0,cb:null,err:'',sr:0};
 const AudioCtx=window.AudioContext||window.webkitAudioContext;
+/* Enregistrement de la dernière partie, gardé sur l'iPhone (3 min max) : le son du micro et ce que l'appli a décidé.
+   Il ne sort de l'iPhone que si tu l'envoies toi-même (« Exporter l'enregistrement »). */
+const REC={on:false,sr:0,ch:[],n:0,drop:0,log:[],info:null,t0:0};
+function recStart(info){Object.assign(REC,{on:true,sr:MIC.ctx?MIC.ctx.sampleRate:0,ch:[],n:0,drop:0,log:[],info,t0:performance.now()})}
+function recPush(x){
+  if(!REC.on)return;const b=new Int16Array(x.length);
+  for(let i=0;i<x.length;i++){const v=x[i];b[i]=v>=1?32767:v<=-1?-32767:Math.round(v*32767)}
+  REC.ch.push(b);REC.n+=b.length;
+  while(REC.ch.length>1&&REC.n-REC.drop-REC.ch[0].length>REC.sr*180){REC.drop+=REC.ch.shift().length}
+}
+function recLog(ev){if(REC.on)REC.log.push({...ev,ms:Math.round(performance.now()-REC.t0),s:REC.n})}
+function recFile(){
+  if(!REC.ch.length||!REC.sr)return null;
+  let n=0;for(const c of REC.ch)n+=c.length;
+  const meta=new TextEncoder().encode(JSON.stringify({app:'note-a-note',sw:'v7',info:REC.info,drop:REC.drop,log:REC.log,ua:navigator.userAgent}));
+  const ml=meta.length+(meta.length%2), buf=new ArrayBuffer(44+n*2+8+ml), v=new DataView(buf), w=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
+  w(0,'RIFF');v.setUint32(4,buf.byteLength-8,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,REC.sr,true);v.setUint32(28,REC.sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+  let o=44;for(const c of REC.ch){new Int16Array(buf,o,c.length).set(c);o+=c.length*2}
+  w(o,'nalg');v.setUint32(o+4,meta.length,true);new Uint8Array(buf,o+8,meta.length).set(meta);
+  const d=new Date(),z=x=>String(x).padStart(2,'0');
+  return new File([buf],`note-a-note-${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.wav`,{type:'audio/wav'});
+}
+async function recShare(){
+  const f=recFile();
+  if(!f){alert("Aucune partie enregistrée pour l'instant : joue une partie, puis reviens ici.");return}
+  try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f]});return}}catch(e){if(e&&e.name==='AbortError')return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},5000);
+}
 async function micStart(cb){
   MIC.cb=cb;
   if(MIC.on){const tk=MIC.stream&&MIC.stream.getAudioTracks()[0];if(tk&&tk.readyState==='live')return true;micStop()}
@@ -834,12 +872,14 @@ async function micStart(cb){
   if(sr&&Math.abs(sr-a.sampleRate)>1){try{const b=new AudioCtx({sampleRate:sr});a.close().catch(()=>{});a=b;b.resume().catch(()=>{})}catch(e){}}
   if(a.state!=='running')try{await Promise.race([a.resume(),new Promise(r=>setTimeout(r,400))])}catch(e){}
   MIC.ctx=a;MIC.stream=st;MIC.sr=sr;MIC.cb=cb;MIC.label=(tk.label||'').slice(0,40);
+  try{const g=tk.getSettings();MIC.set={ec:g.echoCancellation,ns:g.noiseSuppression,agc:g.autoGainControl,sr:g.sampleRate,ch:g.channelCount}}catch(e){MIC.set={}}
   MIC.src=a.createMediaStreamSource(st);
   MIC.tr=makeDetector(a.sampleRate);   // suivi de hauteur + spectre (fenêtre ~170 ms)
   MIC.an=a.createAnalyser();MIC.an.fftSize=MIC.tr.N;MIC.an.smoothingTimeConstant=0;
   MIC.buf=new Float32Array(MIC.tr.N);
   MIC.z=a.createGain();MIC.z.gain.value=0;
   MIC.src.connect(MIC.an);MIC.an.connect(MIC.z);MIC.z.connect(a.destination);
+  try{MIC.rp=a.createScriptProcessor(4096,1,1);MIC.rp.onaudioprocess=e=>recPush(e.inputBuffer.getChannelData(0));MIC.src.connect(MIC.rp);MIC.rp.connect(MIC.z)}catch(e){MIC.rp=null}
   MIC.on=true;MIC.last=0;MIC.err='';
   tk.onended=()=>{if(MIC.stream===st&&!document.hidden){micStop();if(G&&!G.done&&!$('#game').hidden){MIC.err='ended';showMicErr(G.mode)}}};
   const loop=t=>{
@@ -863,7 +903,8 @@ function micRunning(){
 function micStop(){
   if(!MIC.on&&!MIC.stream&&!MIC.ctx)return;
   MIC.on=false;cancelAnimationFrame(MIC.raf);
-  try{MIC.src&&MIC.src.disconnect();MIC.an&&MIC.an.disconnect();MIC.z&&MIC.z.disconnect()}catch(e){}
+  try{MIC.src&&MIC.src.disconnect();MIC.an&&MIC.an.disconnect();MIC.z&&MIC.z.disconnect();if(MIC.rp){MIC.rp.onaudioprocess=null;MIC.rp.disconnect()}}catch(e){}
+  MIC.rp=null;
   if(MIC.stream)MIC.stream.getTracks().forEach(t=>{t.onended=null;t.stop()});
   if(MIC.ctx)MIC.ctx.close().catch(()=>{});
   MIC.ctx=MIC.stream=MIC.src=MIC.an=MIC.z=null;MIC.cb=null;
@@ -1106,7 +1147,8 @@ function prefsHTML(smart){
   <p class="note" style="margin-top:0">Tu joues sur ton vrai piano : l'appli écoute avec le micro de l'iPhone et valide la note. Pose l'iPhone sur le pupitre, près des cordes ou des haut-parleurs, et joue les notes une à une, sans pédale. Les voix et les bruits plus faibles que ton piano sont ignorés.</p>
   <p class="note">Piano numérique avec prise USB (par exemple Yamaha P-145) : relié à l'iPhone par un câble USB, il peut envoyer son son directement à l'appli, sans aucun bruit de la pièce. « Tester le micro » indique l'entrée utilisée.</p>
   <button class="tog" data-t="p.exact">Octave exacte (Do3 et Do4 ne comptent pas pareil)<i class="sw"></i></button>
-  <div class="row" style="margin-top:12px"><button class="btn ghost sm" data-act="mictest">Tester le micro</button></div>
+  <div class="row" style="margin-top:12px"><button class="btn ghost sm" data-act="mictest">Tester le micro</button><button class="btn ghost sm" data-act="recshare">Exporter la dernière partie</button></div>
+  <p class="note">Si la reconnaissance se trompe, « Exporter la dernière partie » crée un fichier avec le son de ta dernière partie et ce que l'appli a entendu, pour un diagnostic. Il reste sur ton iPhone tant que tu ne l'envoies pas.</p>
   ${FRAMED?`<p class="note warn">Ouverte dans claude.ai, l'appli n'a pas accès au micro : ouvre-la depuis ton écran d'accueil (la version GitHub).</p>`:''}
   </div>
   <div class="sec"><h2>Options</h2>
@@ -1232,6 +1274,7 @@ async function startGame(mode){
   Object.assign(G,{i:0,err:0,res:[],lock:true,cur:null,prev:null,fb:'',done:false,t0:0,
     wait:mode==='sc'||!!C.notes.wait});
   J.off();gHear=makeHear();earShow=0;
+  recStart({mode,set:mode==='notes'?C.notes:C.sc,exact:P.exact,mic:MIC.set,label:MIC.label,sr:MIC.ctx&&MIC.ctx.sampleRate});
   $('#earT').textContent="J'écoute ton piano…";
   $('#game').hidden=false;document.body.style.overflow='hidden';
   $('#end').hidden=true;$('#msg').textContent='';$('#msg').className='msg';
@@ -1252,7 +1295,7 @@ function next(){
   else G.cur=G.seq[G.i];
   G.cur.tries=0;G.cur.missed=false;
   G.fb='';G.tq=performance.now();G.lock=false;
-  J.arm(G.cur.midi,before?before.midi:null,performance.now(),P.exact);
+  J.arm(G.cur.midi,before?before.midi:null,performance.now(),P.exact);recLog({e:'arm',i:G.i,m:G.cur.midi});
   hud();draw();
 }
 const flatPref=n=>G.ks<0||(n&&n.a<0)||(G.mode==='notes'&&C.notes.flats&&!C.notes.sharps);
@@ -1314,6 +1357,7 @@ function onMic(o,t){
   }
   if(!G.t0||G.lock||G.done||!G.cur)return;
   const r=J.step(o,t);if(!r)return;
+  recLog({e:r.ok?'ok':'err',i:G.i,m:r.m});
   const same=mod(r.m-G.cur.midi,12)===0;
   judge(r.ok,heardName(r.m),!r.ok&&same);
 }
@@ -1337,9 +1381,10 @@ function end(win){
   $('#eKV').innerHTML=[[`${G.err} / ${G.max}`,'fautes'],[`${avg.toFixed(1)} s`,'par note'],[r.best!=null?fmt(r.best):'–','record']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
   const bad=G.res.filter(x=>!x.ok);
   $('#eMis').innerHTML=(win?'':`<p>Arrêt à la note ${G.i} sur ${G.total}.</p>`)+(bad.length?`<p>Tes erreurs</p><ul>${bad.slice(0,12).map(x=>`<li><b>${esc(nFull(x.n.d,x.n.a))}</b> (clé de ${clefName(x.n.c)}) — tu as joué ${esc(x.label)}</li>`).join('')}</ul>`:'');
+  REC.on=false;
   $('#end').hidden=false;
 }
-function quit(){clearInterval(tick);micStop();G=null;$('#game').hidden=true;$('#cd').hidden=true;document.body.style.overflow='';render()}
+function quit(){clearInterval(tick);REC.on=false;micStop();G=null;$('#game').hidden=true;$('#cd').hidden=true;document.body.style.overflow='';render()}
 
 /* ---------- Événements ---------- */
 document.addEventListener('click',e=>{
@@ -1356,6 +1401,7 @@ document.addEventListener('click',e=>{
   if(b.dataset.tab){tab=b.dataset.tab;save();render();scrollTo(0,0);return}
   if(b.dataset.act==='sndtest'){sndTest();return}
   if(b.dataset.act==='mictest'){micTest();return}
+  if(b.dataset.act==='recshare'){recShare();return}
   switch(b.id){
     case'goNotes':startGame('notes');break;
     case'goSc':startGame('sc');break;
