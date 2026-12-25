@@ -95,6 +95,7 @@ main{max-width:640px;margin:0 auto;padding:14px 16px calc(104px + env(safe-area-
 
 /* ---- Contrôles ---- */
 .seg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;padding:4px;background:var(--bg2);border:1px solid var(--line);border-radius:15px}
+.seg.j5{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr))}.seg.j5 button:last-child{grid-column:1/-1}
 .seg button{background:none;border:0;border-radius:11px;min-height:42px;font-weight:700;color:var(--mute);padding:0 4px;transition:background .25s var(--ease),color .2s,transform .15s}
 .seg button:active{transform:scale(.96)}
 .seg button[aria-pressed=true]{background:var(--gradR);color:#fff;box-shadow:0 6px 16px -8px #e5173fcc,inset 0 1px 0 #ffffff33}
@@ -545,7 +546,7 @@ nav.tabs button[aria-selected=true]::after{content:"";position:absolute;top:3px;
 
   <div class="sec" id="rndSec"><h2>Au hasard</h2>
     <p class="lbl" style="margin-top:0">Sauts</p>
-    <div class="seg" data-k="sc.jump"><button data-v="v">Voisines</button><button data-v="m">Moyens</button><button data-v="g">Grands</button><button data-v="e">Énormes</button></div>
+    <div class="seg j5" data-k="sc.jump"><button data-v="v">Voisines</button><button data-v="m">Moyens</button><button data-v="g">Grands</button><button data-v="e">Énormes</button><button data-v="x">Mélangés</button></div>
     <p class="note" id="jumpNote"></p>
     <p class="lbl">Nombre de notes</p>
     <div class="seg" data-k="sc.len"><button data-v="16">16</button><button data-v="24">24</button><button data-v="32">32</button><button data-v="48">48</button></div>
@@ -1372,6 +1373,8 @@ const PATS=[
 ];
 const CATS=['Cinq doigts','Gammes','Intervalles brisés','Arpèges et accords','Au hasard'];
 const JUMPS={v:[[1,3],[2,1]],m:[[2,1],[3,1],[4,1]],g:[[4,1],[5,1],[6,1],[7,1]],e:[[7,1],[8,1],[9,1],[10,1],[11,1],[12,1],[13,1],[14,1]]};
+/* Mélangés : les quatre tailles de saut, chacune tirée aussi souvent que les autres */
+JUMPS.x=[...JUMPS.v.map(([s,w])=>[s,w*6]),...JUMPS.m.map(([s,w])=>[s,w*8]),...JUMPS.g.map(([s,w])=>[s,w*6]),...JUMPS.e.map(([s,w])=>[s,w*3])];
 function patLabel(p,t){
   const N=k=>degName(t,k), L=a=>a.map(N).join(' ');
   return{p5:L([0,1,2,3,4]),p5r:L([0,1,2,3,4])+' … et retour',a5:L([0,2,4,2,0]),
@@ -1531,7 +1534,7 @@ function renderSc(){
   $('#pats').innerHTML=CATS.map((h,ci)=>`<p class="grp">${esc(h)}</p>`+PATS.filter(p=>p.cat===ci).map(p=>
     `<button class="opt" data-pat="${p.id}" aria-pressed="${p.id===cp.id}"><b>${esc(patLabel(p,t))}</b><small>${cnt(p)} notes</small></button>`).join('')).join('');
   $('#rndSec').hidden=!cp.rnd;
-  $('#jumpNote').textContent={v:'Notes voisines : secondes et tierces.',m:'De la tierce à la quinte.',g:'De la quinte à l\'octave.',e:"De l'octave à deux octaves : choisis 2 ou 3 octaves, ou les deux clés."}[c.jump]||'';
+  $('#jumpNote').textContent={v:'Notes voisines : secondes et tierces.',m:'De la tierce à la quinte.',g:'De la quinte à l\'octave.',e:"De l'octave à deux octaves : choisis 2 ou 3 octaves, ou les deux clés.",x:"Un peu de tout, au hasard : notes voisines, sauts moyens, grands et énormes. Choisis 2 ou 3 octaves pour que les grands sauts aient de la place."}[c.jump]||'';
   const os=octOpts();
   $('#octs').innerHTML=os.length?os.map(o=>{const d0=o*7+t.l;return`<button class="chip" data-oct="${o}" aria-pressed="${sel.includes(o)}">Depuis ${esc(nFull(d0,t.a))}${d0===28&&!t.a?' · central':''}</button>`}).join(''):'<p class="empty">Aucune octave possible dans cette clé : choisis une autre clé, ou les deux.</p>';
   const seq=buildSeq();
@@ -1986,7 +1989,7 @@ async function startGame(mode,spec=null){
       const c=C.sc, t=tonic(), seq=buildSeq(), cp=curPat(), oc=selOct();
       return{seq,clef:c.clef,ks:c.showKs?t.ks:0,maxErr:c.maxErr,
         sig:'S'+JSON.stringify([c.clef,scMode(),c.key,c.pat,oc,c.showKs,c.maxErr,cp.rnd?[c.jump,c.len,!!c.chro]:0]),
-        sum:`${c.key==='rnd'?'Tonalité au hasard':nName(t.l,t.a)+' '+(c.mode==='maj'?'maj.':'min. '+MT[scMode()])} · ${patLabel(cp,t)}${cp.rnd?` · sauts ${({v:'voisins',m:'moyens',g:'grands',e:'énormes'})[c.jump]}${c.chro?' · altérations':''}`:''} · ${c.clef==='GF'?'clés de Sol et Fa':'clé de '+clefName(c.clef)}${oc.length>1?` · ${oc.length} octaves`:''}`};
+        sum:`${c.key==='rnd'?'Tonalité au hasard':nName(t.l,t.a)+' '+(c.mode==='maj'?'maj.':'min. '+MT[scMode()])} · ${patLabel(cp,t)}${cp.rnd?` · sauts ${({v:'voisins',m:'moyens',g:'grands',e:'énormes',x:'mélangés'})[c.jump]}${c.chro?' · altérations':''}`:''} · ${c.clef==='GF'?'clés de Sol et Fa':'clé de '+clefName(c.clef)}${oc.length>1?` · ${oc.length} octaves`:''}`};
     };
     const o=spec?withSc(spec.cfg,mk):mk();
     if(!o.seq.length)return;
